@@ -98,15 +98,14 @@ impl<S: ComputeShader> Plugin for ComputeShaderPlugin<S> {
             )
             .add_systems(
                 Render,
-                (S::prepare_bind_group)
-                    .chain()
+                S::prepare_bind_group
                     .in_set(RenderSystems::PrepareBindGroups)
                     .run_if(
                         not(resource_exists::<ComputeShaderBindGroup<S>>)
                             .or_else(resource_changed::<S>),
                     ),
             )
-            .add_systems(RenderGraph, ComputeNode::<S>::update.chain());
+            .add_systems(RenderGraph, ComputeNode::<S>::update);
     }
 }
 
