@@ -11,7 +11,6 @@ use bevy::{
     asset::DirectAssetAccessExt,
     ecs::{
         component::Mutable,
-        observer::On,
         resource::Resource,
         schedule::{
             IntoScheduleConfigs, SystemCondition,
@@ -20,13 +19,12 @@ use bevy::{
             },
         },
         system::{Commands, Res, ResMut, StaticSystemParam},
-        world::{DeferredWorld, FromWorld, World},
+        world::{FromWorld, World},
     },
     math::UVec3,
     render::{
         ExtractSchedule, MainWorld, Render, RenderApp, RenderSystems,
         extract_resource::{ExtractResource, ExtractResourcePlugin, extract_resource},
-        gpu_readback::{Readback, ReadbackComplete},
         material_bind_groups::FallbackBuffer,
         render_asset::RenderAssets,
         render_resource::{
@@ -137,12 +135,6 @@ pub trait ComputeShader:
             _marker: PhantomData,
         });
     }
-    /// Optional readbacks.
-    fn readback(&self) -> Option<Readback> {
-        None
-    }
-    /// Optional processing on readback. Could write back to the CPU buffer, etc.
-    fn on_readback(_trigger: On<ReadbackComplete>, mut _world: DeferredWorld) {}
 }
 
 /// Stores prepared bind group data for the compute shader.
