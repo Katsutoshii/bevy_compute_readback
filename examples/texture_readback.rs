@@ -13,7 +13,7 @@ use bevy::{
     },
     shader::ShaderRef,
 };
-use bevy_compute_readback::{ComputeShader, ComputeShaderPlugin, ReadbackLimit};
+use bevy_compute_readback::{ComputeShader, ComputeShaderPlugin};
 use image::DynamicImage;
 
 fn main() {
@@ -22,8 +22,7 @@ fn main() {
             DefaultPlugins,
             // Initialize compute shader pipeline.
             ComputeShaderPlugin::<CustomComputeShader> {
-                limit: ReadbackLimit::Finite(1),
-                remove_on_complete: false,
+                limit: 1,
                 ..default()
             },
         ))
@@ -83,7 +82,7 @@ pub struct CustomComputeShader {
 impl ComputeShader for CustomComputeShader {
     /// Path to your compute shader WGSL file.
     fn compute_shader() -> ShaderRef {
-        "shaders/texture_readback.wgsl".into()
+        "shaders/texture_readback.wesl".into()
     }
     /// Workgroup size for the compute shader.
     fn workgroup_size() -> UVec3 {
