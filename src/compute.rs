@@ -7,7 +7,7 @@ use std::{
 };
 
 use bevy::{
-    app::{App, Plugin, Startup},
+    app::{App, Plugin},
     asset::DirectAssetAccessExt,
     ecs::{
         component::Mutable,
@@ -39,12 +39,10 @@ use bevy::{
     shader::ShaderRef,
     state::{
         app::AppExtStates,
-        state::{NextState, OnEnter, States},
+        state::{NextState, States},
     },
     utils::default,
 };
-
-use crate::ComputeShaderReadback;
 
 /// Plugin to create all the required systems for using a custom compute shader.
 pub struct ComputeShaderPlugin<S: ComputeShader> {
@@ -63,16 +61,7 @@ impl<S: ComputeShader> Plugin for ComputeShaderPlugin<S> {
     fn build(&self, app: &mut App) {
         app.init_resource::<S>()
             .add_plugins(ExtractResourcePlugin::<S>::default())
-            .init_state::<ComputeNodeState<S>>()
-            .add_systems(
-                OnEnter(ComputeNodeState::<S>::from(ComputeNodeStatus::Ready)),
-                ComputeShaderReadback::<S>::on_shader_ready,
-            )
-            .add_systems(
-                OnEnter(ComputeNodeState::<S>::from(ComputeNodeStatus::Completed)),
-                ComputeShaderReadback::<S>::on_shader_complete,
-            )
-            .add_systems(Startup, ComputeShaderReadback::<S>::spawn);
+            .init_state::<ComputeNodeState<S>>();
     }
 
     fn finish(&self, app: &mut App) {

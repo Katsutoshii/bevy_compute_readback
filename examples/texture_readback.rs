@@ -13,7 +13,7 @@ use bevy::{
     },
     shader::ShaderRef,
 };
-use bevy_compute_readback::{ComputeShader, ComputeShaderPlugin};
+use bevy_compute_readback::{ComputeShader, ComputeShaderPlugin, ComputeShaderReadbackPlugin};
 use image::DynamicImage;
 
 fn main() {
@@ -25,6 +25,7 @@ fn main() {
                 limit: 1,
                 ..default()
             },
+            ComputeShaderReadbackPlugin::<CustomComputeShader>::default(),
         ))
         .insert_resource(ClearColor(Color::BLACK))
         .add_systems(Startup, setup)
