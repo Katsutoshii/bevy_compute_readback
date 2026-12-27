@@ -29,11 +29,14 @@ use bevy::{
         ExtractSchedule, MainWorld, Render, RenderApp, RenderSystems,
         extract_resource::{ExtractResource, ExtractResourcePlugin, extract_resource},
         gpu_readback::{Readback, ReadbackComplete},
+        material_bind_groups::FallbackBuffer,
+        render_asset::RenderAssets,
         render_resource::{
             AsBindGroup, BindGroup, BindGroupLayoutDescriptor, CachedComputePipelineId,
             CachedPipelineState, ComputePassDescriptor, ComputePipelineDescriptor, PipelineCache,
         },
         renderer::{RenderContext, RenderDevice, RenderGraph},
+        storage::GpuShaderBuffer,
     },
     shader::ShaderRef,
     state::{
@@ -88,7 +91,7 @@ impl<S: ComputeShader> Plugin for ComputeShaderPlugin<S> {
                 ExtractSchedule,
                 ComputeNode::<S>::reset_on_change
                     .run_if(resource_exists_and_changed::<S>)
-                    .after(extract_resource::<S, _>),
+                    .after(extract_resource::<S, RenderApp, _>),
             )
             .add_systems(
                 ExtractSchedule,
@@ -164,7 +167,12 @@ impl<S: ComputeShader> ComputeShaderReadback<S> {
 
 /// Trait to implement for a custom compute shader.
 pub trait ComputeShader:
-    AsBindGroup + Clone + Debug + FromWorld + ExtractResource + Resource<Mutability = Mutable>
+    AsBindGroup
+    + Clone
+    + Debug
+    + FromWorld
+    + ExtractResource<RenderApp>
+    + Resource<Mutability = Mutable>
 {
     /// Asset path or handle to the shader.
     fn compute_shader() -> ShaderRef;
@@ -176,6 +184,8 @@ pub trait ComputeShader:
         pipeline: Res<ComputePipeline<Self>>,
         pipeline_cache: Res<PipelineCache>,
         render_device: Res<RenderDevice>,
+        fallback_buffer: Res<FallbackBuffer>,
+        shader_buffer_assets: Res<RenderAssets<GpuShaderBuffer>>,
         input: Res<Self>,
         param: StaticSystemParam<<Self as AsBindGroup>::Param>,
     ) {
@@ -184,6 +194,8 @@ pub trait ComputeShader:
                 &pipeline.layout,
                 &render_device,
                 &pipeline_cache,
+                &fallback_buffer,
+                &shader_buffer_assets,
                 &mut param.into_inner(),
             )
             .unwrap();

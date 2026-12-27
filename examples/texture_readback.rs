@@ -6,6 +6,7 @@ use bevy::{
     ecs::world::DeferredWorld,
     prelude::*,
     render::{
+        RenderApp,
         extract_resource::ExtractResource,
         gpu_readback::{Readback, ReadbackComplete},
         render_resource::{AsBindGroup, Extent3d, TextureDimension, TextureFormat, TextureUsages},
@@ -65,6 +66,7 @@ fn reload_on_space(
 
 // Custom compute shader input.
 #[derive(AsBindGroup, Resource, Clone, Debug, ExtractResource)]
+#[extract_app(RenderApp)]
 pub struct CustomComputeShader {
     // Texture for the GPU to write to.
     #[storage_texture(0, image_format=Rgba32Float, access=WriteOnly)]
