@@ -1,5 +1,3 @@
-//! Library to simplify compute shader readbacks.
-
 use std::{
     fmt::Debug,
     hash::{Hash, Hasher},
@@ -8,7 +6,7 @@ use std::{
 
 use bevy::{
     app::{App, Plugin},
-    asset::DirectAssetAccessExt,
+    asset::{DirectAssetAccessExt, Handle},
     ecs::{
         component::Mutable,
         resource::Resource,
@@ -21,6 +19,7 @@ use bevy::{
         system::{Commands, Res, ResMut, StaticSystemParam},
         world::{FromWorld, World},
     },
+    material::AlphaMode,
     math::UVec3,
     render::{
         ExtractSchedule, MainWorld, Render, RenderApp, RenderSystems,
@@ -31,19 +30,21 @@ use bevy::{
             AsBindGroup, BindGroup, BindGroupLayoutDescriptor, CachedComputePipelineId,
             CachedPipelineState, ComputePassDescriptor, ComputePipelineDescriptor, PipelineCache,
         },
-        renderer::{RenderContext, RenderDevice, RenderGraph},
+        renderer::{RenderContext, RenderDevice, RenderGraph, RenderGraphSystems},
         storage::GpuShaderBuffer,
     },
-    shader::ShaderRef,
+    shader::{Shader, ShaderDefVal, ShaderRef},
     state::{
         app::AppExtStates,
-        state::{NextState, States},
+        state::{NextState, OnEnter, States},
     },
     utils::default,
 };
 
 /// Plugin to create all the required systems for using a custom compute shader.
 pub struct ComputeShaderPlugin<S: ComputeShader> {
+    /// Limit on how many times the shader can run.
+    /// A limit of 0 means the shasder will run indefinitely.
     pub limit: usize,
     pub _marker: PhantomData<S>,
 }
@@ -92,7 +93,10 @@ impl<S: ComputeShader> Plugin for ComputeShaderPlugin<S> {
                             .or_else(resource_changed::<S>),
                     ),
             )
-            .add_systems(RenderGraph, ComputeNode::<S>::update);
+            .add_systems(
+                RenderGraph,
+                ComputeNode::<S>::update.in_set(RenderGraphSystems::Begin),
+            );
     }
 }
 
@@ -105,10 +109,20 @@ pub trait ComputeShader:
     + ExtractResource<RenderApp>
     + Resource<Mutability = Mutable>
 {
+    /// Get a unique name for this class.
+    fn unique_name() -> &'static str {
+        std::any::type_name::<Self>()
+    }
     /// Asset path or handle to the shader.
     fn compute_shader() -> ShaderRef;
-    /// Workgroup size.
+    /// Workgroup size. Must be the same across all instances.
     fn workgroup_size() -> UVec3;
+    /// Workgroup count.
+    fn workgroup_count(&self) -> UVec3;
+    /// Alpha mode.
+    fn alpha_mode(&self) -> AlphaMode {
+        AlphaMode::Blend
+    }
     /// Optional bind group preparation.
     fn prepare_bind_group(
         mut commands: Commands,
@@ -122,7 +136,7 @@ pub trait ComputeShader:
     ) {
         let bind_group = input
             .as_bind_group(
-                &pipeline.layout,
+                &pipeline.resources.layout,
                 &render_device,
                 &pipeline_cache,
                 &fallback_buffer,
@@ -134,6 +148,14 @@ pub trait ComputeShader:
             bind_group: bind_group.bind_group,
             _marker: PhantomData,
         });
+    }
+    /// Returns a condition for reacting to when the compute shader is ready to run.
+    fn on_ready() -> OnEnter<ComputeNodeState<Self>> {
+        OnEnter(ComputeNodeState::<Self>::from(ComputeNodeStatus::Running))
+    }
+    /// Returns a condition for reacting to when the compute shader is complete.
+    fn on_complete() -> OnEnter<ComputeNodeState<Self>> {
+        OnEnter(ComputeNodeState::<Self>::from(ComputeNodeStatus::Complete))
     }
 }
 
@@ -149,8 +171,8 @@ pub struct ComputeShaderBindGroup<S: ComputeShader> {
 pub enum ComputeNodeStatus {
     #[default]
     Loading,
-    Ready,
-    Completed,
+    Running,
+    Complete,
     Error,
 }
 /// Tracks compute node state.
@@ -198,30 +220,30 @@ impl<S: ComputeShader> ComputeNodeState<S> {
     }
 }
 
-/// Defines the pipeline for the compute shader.
-#[derive(Resource)]
-pub struct ComputePipeline<S: ComputeShader> {
+struct ComputePipelineResources<S: ComputeShader> {
     pub layout: BindGroupLayoutDescriptor,
     pipeline: CachedComputePipelineId,
     _marker: PhantomData<S>,
 }
-impl<S: ComputeShader> FromWorld for ComputePipeline<S> {
-    fn from_world(world: &mut World) -> Self {
-        let render_device = world.resource::<RenderDevice>();
-        let layout = S::bind_group_layout_descriptor(render_device);
-        let shader = match S::compute_shader() {
-            ShaderRef::Default => panic!("Must define compute_shader."),
-            ShaderRef::Handle(handle) => handle,
-            ShaderRef::Path(path) => world.load_asset(path),
-        };
-        let pipeline_cache = world.resource::<PipelineCache>();
+impl<S: ComputeShader> ComputePipelineResources<S> {
+    pub fn new(
+        shader: Handle<Shader>,
+        workgroup_size: UVec3,
+        layout: BindGroupLayoutDescriptor,
+        pipeline_cache: &PipelineCache,
+    ) -> Self {
+        let shader_defs = vec![
+            ShaderDefVal::UInt("WORKGROUP_SIZE_X".into(), workgroup_size.x),
+            ShaderDefVal::UInt("WORKGROUP_SIZE_Y".into(), workgroup_size.y),
+            ShaderDefVal::UInt("WORKGROUP_SIZE_Z".into(), workgroup_size.z),
+        ];
         let pipeline = pipeline_cache.queue_compute_pipeline(ComputePipelineDescriptor {
-            label: Some("GPU readback compute shader".into()),
+            label: Some(S::unique_name().into()),
             layout: vec![layout.clone()],
             shader: shader.clone(),
-            shader_defs: Vec::new(),
+            shader_defs: shader_defs.clone(),
             entry_point: Some("main".into()),
-            zero_initialize_workgroup_memory: false,
+            zero_initialize_workgroup_memory: true,
             ..default()
         });
         Self {
@@ -232,21 +254,48 @@ impl<S: ComputeShader> FromWorld for ComputePipeline<S> {
     }
 }
 
+/// Defines the pipeline for the compute shader.
+#[derive(Resource)]
+pub struct ComputePipeline<S: ComputeShader> {
+    resources: ComputePipelineResources<S>,
+}
+impl<S: ComputeShader> FromWorld for ComputePipeline<S> {
+    fn from_world(world: &mut World) -> Self {
+        let render_device = world.resource::<RenderDevice>();
+        let shader_ref = match S::compute_shader() {
+            ShaderRef::Default => panic!("Must define compute_shader."),
+            ShaderRef::Handle(handle) => handle,
+            ShaderRef::Path(path) => world.load_asset(path),
+        };
+        Self {
+            resources: ComputePipelineResources::<S>::new(
+                shader_ref,
+                S::workgroup_size(),
+                S::bind_group_layout_descriptor(render_device),
+                world.resource::<PipelineCache>(),
+            ),
+        }
+    }
+}
+
 /// The node that will execute the compute shader.
 /// Updates `ComputeNodeState<S>` in the `RenderWorld`.
 #[derive(Resource)]
 struct ComputeNode<S: ComputeShader> {
+    /// Current status of the compute node.
     status: ComputeNodeStatus,
-    limit: usize,
+    /// Count of how many times this compute node has run.
     count: usize,
+    /// Limit to the number of times the compute node can run.
+    limit: usize,
     _marker: PhantomData<S>,
 }
 impl<S: ComputeShader> Default for ComputeNode<S> {
     fn default() -> Self {
         Self {
             status: ComputeNodeStatus::default(),
-            limit: 0,
             count: 0,
+            limit: 0,
             _marker: PhantomData,
         }
     }
@@ -254,7 +303,6 @@ impl<S: ComputeShader> Default for ComputeNode<S> {
 impl<S: ComputeShader> ComputeNode<S> {
     /// When the input shader is changed, reset.
     fn reset_on_change(mut state: ResMut<ComputeNodeState<S>>, mut node: ResMut<Self>) {
-        node.count = 0;
         node.status = ComputeNodeStatus::Loading;
         *state = ComputeNodeState {
             status: ComputeNodeStatus::Loading,
@@ -267,7 +315,7 @@ impl<S: ComputeShader> ComputeNode<S> {
         pipeline: &ComputePipeline<S>,
         pipeline_cache: &PipelineCache,
     ) -> ComputeNodeStatus {
-        let pipeline_state = pipeline_cache.get_compute_pipeline_state(pipeline.pipeline);
+        let pipeline_state = pipeline_cache.get_compute_pipeline_state(pipeline.resources.pipeline);
         match pipeline_state {
             CachedPipelineState::Creating(_) | CachedPipelineState::Queued => {
                 return ComputeNodeStatus::Loading;
@@ -278,13 +326,13 @@ impl<S: ComputeShader> ComputeNode<S> {
             _ => {}
         }
         match self.status {
-            ComputeNodeStatus::Loading => ComputeNodeStatus::Ready,
-            ComputeNodeStatus::Ready => {
+            ComputeNodeStatus::Loading => ComputeNodeStatus::Running,
+            ComputeNodeStatus::Running => {
                 self.count += 1;
                 if self.limit > 0 && self.count > self.limit {
-                    ComputeNodeStatus::Completed
+                    ComputeNodeStatus::Complete
                 } else {
-                    ComputeNodeStatus::Ready
+                    ComputeNodeStatus::Running
                 }
             }
             _ => ComputeNodeStatus::Error,
@@ -292,6 +340,7 @@ impl<S: ComputeShader> ComputeNode<S> {
     }
     /// Run the compute node.
     fn update(
+        shader: Res<S>,
         pipeline: Res<ComputePipeline<S>>,
         pipeline_cache: Res<PipelineCache>,
         bind_group: Res<ComputeShaderBindGroup<S>>,
@@ -304,19 +353,28 @@ impl<S: ComputeShader> ComputeNode<S> {
             node.status = next_status;
             state.status = next_status;
         }
-        if node.status == ComputeNodeStatus::Ready {
-            if let Some(pipeline) = pipeline_cache.get_compute_pipeline(pipeline.pipeline) {
-                let workgroup_size = S::workgroup_size();
-                let mut pass = ctx
-                    .command_encoder()
-                    .begin_compute_pass(&ComputePassDescriptor {
-                        label: Some("GPU readback compute pass"),
-                        ..Default::default()
-                    });
-                pass.set_bind_group(0, &bind_group.bind_group, &[]);
-                pass.set_pipeline(pipeline);
-                pass.dispatch_workgroups(workgroup_size.x, workgroup_size.y, workgroup_size.z);
+        match node.status {
+            ComputeNodeStatus::Running => {
+                if let Some(pipeline) =
+                    pipeline_cache.get_compute_pipeline(pipeline.resources.pipeline)
+                {
+                    let workgroup_count = shader.workgroup_count();
+                    let mut pass =
+                        ctx.command_encoder()
+                            .begin_compute_pass(&ComputePassDescriptor {
+                                label: Some(S::unique_name()),
+                                ..Default::default()
+                            });
+                    pass.set_bind_group(0, &bind_group.bind_group, &[]);
+                    pass.set_pipeline(pipeline);
+                    pass.dispatch_workgroups(
+                        workgroup_count.x,
+                        workgroup_count.y,
+                        workgroup_count.z,
+                    );
+                }
             }
+            _ => {}
         }
     }
 }

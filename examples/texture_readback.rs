@@ -13,9 +13,7 @@ use bevy::{
     },
     shader::ShaderRef,
 };
-use bevy_compute_readback::{
-    ComputeNodeState, ComputeNodeStatus, ComputeShader, ComputeShaderPlugin,
-};
+use bevy_compute_readback::{ComputeShader, ComputeShaderPlugin};
 use image::DynamicImage;
 
 fn main() {
@@ -38,13 +36,16 @@ fn main() {
 /// Visualize the compute shader output as a sprite.
 fn setup(mut commands: Commands, shader: Res<CustomComputeShader>) {
     commands.spawn(Camera2d);
-    commands.spawn((
-        Sprite::from_image(shader.readback_texture.clone()),
-        Transform {
-            scale: Vec3::splat(5.0),
-            ..default()
-        },
-    ));
+    commands
+        .spawn((
+            Sprite::from_image(shader.readback_texture.clone()),
+            Transform {
+                scale: Vec3::splat(5.0),
+                ..default()
+            },
+            ComputeShaderReadback::default(),
+        ))
+        .observe(CustomComputeShader::on_readback);
 }
 
 /// Update the inputs to the shader on Space.
@@ -71,18 +72,13 @@ pub struct ComputeShaderReadbackPlugin;
 impl Plugin for ComputeShaderReadbackPlugin {
     fn build(&self, app: &mut App) {
         app.add_systems(
-            OnEnter(ComputeNodeState::<CustomComputeShader>::from(
-                ComputeNodeStatus::Ready,
-            )),
+            CustomComputeShader::on_ready(),
             ComputeShaderReadback::on_shader_ready,
         )
         .add_systems(
-            OnEnter(ComputeNodeState::<CustomComputeShader>::from(
-                ComputeNodeStatus::Completed,
-            )),
+            CustomComputeShader::on_complete(),
             ComputeShaderReadback::on_shader_complete,
-        )
-        .add_systems(Startup, ComputeShaderReadback::spawn);
+        );
     }
 }
 
@@ -90,12 +86,6 @@ impl Plugin for ComputeShaderReadbackPlugin {
 #[derive(Component, Default)]
 pub struct ComputeShaderReadback;
 impl ComputeShaderReadback {
-    /// Spawn the readback observer on startup.
-    fn spawn(mut commands: Commands) {
-        commands
-            .spawn(Self::default())
-            .observe(CustomComputeShader::on_readback);
-    }
     /// Insert GPU readback component only when the shader is ready.
     fn on_shader_ready(
         mut commands: Commands,
@@ -136,6 +126,13 @@ pub struct CustomComputeShader {
     readback_texture: Handle<Image>,
 }
 impl CustomComputeShader {
+    fn image_size() -> Extent3d {
+        Extent3d {
+            width: 64,
+            height: 64,
+            depth_or_array_layers: 1,
+        }
+    }
     /// Indicate which buffer/texture should be read back to CPU.
     fn readback(&self) -> Option<Readback> {
         Some(Readback::texture(self.texture.clone()))
@@ -157,24 +154,21 @@ impl CustomComputeShader {
     }
 }
 impl ComputeShader for CustomComputeShader {
-    /// Path to your compute shader WGSL file.
     fn compute_shader() -> ShaderRef {
         "shaders/texture_readback.wesl".into()
     }
-    /// Workgroup size for the compute shader.
     fn workgroup_size() -> UVec3 {
-        UVec3::new(64, 64, 1)
+        UVec3::new(1, 1, 1)
+    }
+    fn workgroup_count(&self) -> UVec3 {
+        let image_size = Self::image_size();
+        UVec3::new(image_size.width, image_size.height, 1)
     }
 }
 impl FromWorld for CustomComputeShader {
     /// Initialize the shader with empty textures.
     fn from_world(world: &mut World) -> Self {
-        let workgroup_size = Self::workgroup_size();
-        let size = Extent3d {
-            width: workgroup_size.x,
-            height: workgroup_size.y,
-            depth_or_array_layers: workgroup_size.z,
-        };
+        let size = Self::image_size();
         let pixel = 0f32.to_le_bytes().repeat(4);
         let mut image = Image::new_fill(
             size,
